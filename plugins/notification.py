@@ -5,6 +5,12 @@ from pyrogram.errors import FloodWait, UserIsBlocked, InputUserDeactivated
 from config import ADMIN_ID, BOT_USERNAME
 from database.db import purchases_col, users_col, send_log, get_story_by_title, delivery_link
 
+# "New update" card (format 3: short message + open details box + Hindi/English boxes). Without it the old text is sent.
+try:
+    from cards import send_event_card, episodes_markup, mention, fmt_time
+except Exception:                                   # pragma: no cover
+    send_event_card = None
+
 # -------------------- HELPER: GET STORY BUYERS --------------------
 async def get_story_buyers(story_title: str, story_id: str = None):
     """
@@ -32,9 +38,13 @@ async def get_story_buyers(story_title: str, story_id: str = None):
     return all_buyers
 
 # -------------------- BROADCAST NOTIFICATION FUNCTION --------------------
-async def notify_story_buyers(client: Client, story_title: str, ep_info: str = "New Episode Added"):
+async def notify_story_buyers(client: Client, story_title: str, ep_info: str = "New Episode Added", update: dict = None):
     """
     स्टोरी में नया एपिसोड/फाइल ऐड होने पर बायर्स को ऑटोमेटिक नोटिफिकेशन बटन के साथ भेजने का फ़ंक्शन।
+
+    update (optional) = {"first_new": 341, "last_new": 372, "new_files": 32, "new_eps": "11–15", "total": "15 Episodes",
+    "status": "Ongoing"}: then every buyer gets the "📢 New update" card with his name, the new episodes and a
+    "New episodes" button that delivers ONLY the new files. Without it the old plain text is sent.
     """
     clean_title = story_title.strip().split("\n")[0]
     story_doc = await get_story_by_title(clean_title)
@@ -67,25 +77,54 @@ async def notify_story_buyers(client: Client, story_title: str, ep_info: str = "
     blocked = 0
     failed = 0
 
-    for user_id in buyers:
+    # --- the "New update" card (format 3) ---
+    card_markup = None
+    card_values = None
+    use_card = bool(update) and send_event_card is not None
+    if use_card:
         try:
+            first_new, last_new = update.get("first_new"), update.get("last_new")
+            new_link = None
+            rng_text = ""
+            if story_id and first_new and last_new:        # deep link: get_<story id>__new_<first>_<last> (only the new files)
+                new_link = f"{story_link}__new_{int(first_new)}_{int(last_new)}"
+                rng_text = str(update.get("new_eps") or "").replace("–", "-")
+            card_markup = await episodes_markup(story_doc or {}, new_link, story_link, rng_text)
+            card_values = {
+                "story": clean_title,
+                "new_eps": update.get("new_eps"),
+                "new_files": update.get("new_files"),
+                "total": update.get("total"),
+                "status": update.get("status") or "Ongoing",
+                "date": fmt_time(),
+            }
+        except Exception as e:
+            print(f"[Notification] could not prepare the update card, using the plain text: {e}")
+            use_card = False
+
+    async def send_to(user_id):
+        if use_card:
+            doc = await users_col.find_one({"user_id": user_id}, {"first_name": 1, "_id": 0}) or {}
+            values = dict(card_values)
+            values["user"] = mention(user_id, doc.get("first_name"))
+            await send_event_card(client, user_id, "episodes", values, markup=card_markup)
+        else:
             await client.send_message(
-                chat_id=user_id, 
-                text=notification_text, 
+                chat_id=user_id,
+                text=notification_text,
                 reply_markup=access_markup,
                 disable_web_page_preview=True
             )
+
+    for user_id in buyers:
+        try:
+            await send_to(user_id)
             success += 1
             await asyncio.sleep(0.08)  # Rate Limit / FloodWait से बचने के लिए Delay
         except FloodWait as e:
             await asyncio.sleep(e.value)
             try:
-                await client.send_message(
-                    chat_id=user_id, 
-                    text=notification_text, 
-                    reply_markup=access_markup,
-                    disable_web_page_preview=True
-                )
+                await send_to(user_id)
                 success += 1
             except Exception:
                 failed += 1
