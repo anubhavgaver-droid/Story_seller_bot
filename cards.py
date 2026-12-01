@@ -7,6 +7,7 @@ STORY CARDS (templates) - one place for every story card the bot shows or posts.
   added  the "Story added successfully" message for the admin                 (plugins/admin.py)
   success  the card a user gets right after buying a story (3 looks, /tplstyle)  (fulfill.py, plugins/start.py)
   owned    "you already own this story" card + pop-up                           (plugins/payment.py, start.py)
+  episodes "new episodes added" notice sent to the buyers of an ongoing story   (plugins/notification.py)
 
 Two looks, same content
   rich     Telegram Rich Message: photo block + bordered table (every field in its own box) + buttons under it.
@@ -63,6 +64,9 @@ FIELD_DEFAULTS.update({
     "order_id":  ("🧾", "Order ID"),
     "date":      ("🕒", "Date"),
     "bought_on": ("🗓️", "Bought on"),
+    "new_eps":   ("🆕", "New episodes"),
+    "new_files": ("📦", "New files"),
+    "total":     ("🎬", "Total now"),
 })
 
 _STORY_GROUP = ["story", "status", "platform", "genre", "episodes", "id"]
@@ -103,6 +107,13 @@ TEMPLATES = {
         "heading": "",
         "footer": "",
     },
+    "episodes": {
+        "name": "New episodes added (buyers)",
+        "groups": [["new_eps", "new_files", "total", "status", "date"]],
+        "hidden": [],
+        "heading": "",
+        "footer": "",
+    },
 }
 
 ALIASES = {
@@ -110,6 +121,7 @@ ALIASES = {
     "eps": "episodes", "storyid": "id", "cost": "price", "freelink": "free_link", "demoids": "demo_ids",
     "sharelink": "link", "share": "link", "amount": "paid", "orderid": "order_id", "order": "order_id",
     "time": "date", "boughton": "bought_on", "wallet_balance": "balance", "newbalance": "balance",
+    "neweps": "new_eps", "newepisodes": "new_eps", "newfiles": "new_files", "files_new": "new_files", "totaleps": "total",
 }
 STYLES = ("1", "2", "3")
 MODES = ("auto", "rich", "classic")
@@ -177,7 +189,7 @@ def resolve(name: str, raw: dict, heading=None, footer=None, lang=None) -> dict:
     else:
         foot = footer if footer is not None else base["footer"]
     style = str((raw or {}).get("style", "1"))
-    return {"name": name, "groups": groups, "heading": head or "", "footer": foot or "",
+    return {"name": name, "groups": groups, "heading": head or "", "footer": foot or "", "lang": lang,
             "heading_set": "heading" in (raw or {}),
             "style": style if style in STYLES else "1",
             "stream": bool((raw or {}).get("stream", True)),
@@ -473,6 +485,8 @@ _HI_GET = "नीचे दिए बटन से अपनी फाइले�
 _EN_GET = "Tap the button below to get your files. They arrive in this chat. You can get them again anytime from <b>My Account</b>."
 _HI_STREAM = "ऑडियो फाइलों के नीचे 🎧 <b>Stream</b> बटन होता है। उसे दबाने पर प्लेयर खुलता है, जहाँ आप स्पीड 0.5× से 3× तक बदल सकते हैं।"
 _EN_STREAM = "Audio files have a 🎧 <b>Stream</b> button under them. It opens a player where you can change the speed from 0.5× to 3×."
+_HI_NEW = "सिर्फ़ नई फाइलें पाने के लिए <b>नए एपिसोड पाएँ</b> बटन दबाएँ। सारे एपिसोड फिर से चाहिए तो <b>सारे एपिसोड</b> बटन दबाएँ।"
+_EN_NEW = "Tap <b>New episodes</b> to get only the new files. Tap <b>All</b> if you want every episode again."
 _HI_OWNED = "ऊपर वाले बटन से अपनी फाइलें फिर से पाएँ। इसके लिए दोबारा पैसे नहीं लगेंगे।"
 _EN_OWNED = "Use the button below to get your files again. You do not need to pay again."
 
@@ -506,6 +520,20 @@ def _event_plan(kind: str, res: dict, values: dict) -> dict:
     who = values.get("user")
     who_txt = f"{_v(who)}, " if who else ""
     story = _v(values.get("story", ""))
+    if kind == "episodes":
+        english = res.get("lang") == "en"
+        rng = _v(values["new_eps"]) if values.get("new_eps") else ""
+        if english:
+            intro = f"{who_txt}<b>{story}</b> has new episodes" + (f": <b>{rng}</b>" if rng else "") + " ✨"
+            heading, box_title = "📢 New update", "🧾 Update details"
+        else:
+            intro = f"{who_txt}<b>{story}</b> में " + (f"एपिसोड <b>{rng}</b> आ गए हैं" if rng else "नए एपिसोड आ गए हैं") + " ✨"
+            heading, box_title = "📢 नया अपडेट", "🧾 अपडेट का विवरण"
+        return {
+            "style": "3", "heading": heading, "sub": "", "intro": [intro],
+            "table_in_box": (box_title, True), "photo": False,
+            "boxes": [("🇮🇳 हिंदी", _HI_NEW, False), ("🇬🇧 English", _EN_NEW, False)],
+        }
     if kind == "owned":
         return {
             "style": "1", "heading": "📚 पहले से आपकी लाइब्रेरी में", "sub": "",
@@ -615,9 +643,47 @@ async def story_buttons(kind: str, story: dict, link=None, account: bool = False
     return InlineKeyboardMarkup(rows) if rows else None
 
 
+async def episodes_markup(story: dict, new_link=None, all_link=None, rng_text: str = ""):
+    """Buttons of the 'new episodes' notice: only the new files, every episode, and the Stream player."""
+    from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
+    res = resolve("episodes", await saved_for("episodes"))
+    try:
+        from pyrogram import enums
+        style = {"style": enums.ButtonStyle.PRIMARY}
+    except Exception:
+        style = {}
+
+    def button(text, **kw):
+        try:
+            return InlineKeyboardButton(text, **kw, **style)
+        except TypeError:
+            return InlineKeyboardButton(text, **kw)
+
+    rows = []
+    if new_link:
+        label = f"📥 {sc('New episodes')}" + (f" ({rng_text})" if rng_text else "")
+        rows.append([button(label, url=new_link)])
+    second = []
+    if all_link:
+        second.append(button(f"📂 {sc('All')}", url=all_link))
+    sid = (story or {}).get("story_id")
+    try:
+        from config import WEB_APP_URL
+    except Exception:
+        WEB_APP_URL = ""
+    if res["stream"] and sid and WEB_APP_URL:
+        second.append(InlineKeyboardButton(f"🎧 {sc('Stream')}", web_app=WebAppInfo(url=f"{WEB_APP_URL.rstrip('/')}/watch?s={sid}")))
+    if second:
+        rows.append(second)
+    return InlineKeyboardMarkup(rows) if rows else None
+
+
 async def send_event_card(client, chat_id, kind: str, values: dict, *, photo=None, markup=None, reply_to=None):
-    """Sends the 'success' or 'owned' card (rich with collapsible boxes, or the classic text)."""
-    res = resolve(kind, await saved_for(kind), lang=await _chat_lang(chat_id))
+    """Sends the 'success' / 'owned' / 'episodes' card (rich with collapsible boxes, or the classic text)."""
+    lang_code = await _chat_lang(chat_id)
+    if kind == "episodes" and lang_code is None:
+        lang_code = "hi"                                  # buyers who never chose a language get the Hindi notice (as before)
+    res = resolve(kind, await saved_for(kind), lang=lang_code)
     use_photo = _event_plan(kind, res, values)["photo"]
     return await _deliver(client, chat_id, res["mode"], lambda ph: render_event_rich(kind, res, values, ph),
                           render_event_classic(kind, res, values), photo if use_photo else None, markup, reply_to, None, None)
