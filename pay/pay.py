@@ -87,12 +87,13 @@ def supports(order: dict) -> bool:
     return bool(order) and order.get("provider") in UPI_PROVIDERS and order.get("kind") in ("STORY", "WALLET") and order.get("status") != "PAID"
 
 
-def checkout_url(order: dict) -> str:
+def checkout_url(order: dict, lang: str = None) -> str:
     token = make_token(order["order_id"], order["user_id"], order_ttl(order) + EXTRA_TTL)
-    return f"{WEB_APP_URL.rstrip('/')}/payopen?k={token}"
+    suffix = f"&l={lang}" if lang in ("hi", "en") else ""          # the page opens in the language the user chose in the bot
+    return f"{WEB_APP_URL.rstrip('/')}/payopen?k={token}{suffix}"
 
 
-def checkout_button(order: dict, label: str):
+def checkout_button(order: dict, label: str, lang: str = None):
     """The inline button for the invoice (a Mini App button that opens Chrome). None when it does not apply."""
     try:
         if not supports(order) or not WEB_APP_URL:
@@ -100,9 +101,9 @@ def checkout_button(order: dict, label: str):
         from pyrogram import enums
         from pyrogram.types import InlineKeyboardButton, WebAppInfo
         try:
-            return InlineKeyboardButton(label, web_app=WebAppInfo(url=checkout_url(order)), style=enums.ButtonStyle.PRIMARY)
+            return InlineKeyboardButton(label, web_app=WebAppInfo(url=checkout_url(order, lang)), style=enums.ButtonStyle.PRIMARY)
         except TypeError:
-            return InlineKeyboardButton(label, web_app=WebAppInfo(url=checkout_url(order)))
+            return InlineKeyboardButton(label, web_app=WebAppInfo(url=checkout_url(order, lang)))
     except Exception as e:
         print(f"[pay] checkout button error: {type(e).__name__}: {e}")
         return None
@@ -265,11 +266,16 @@ async def handle_order(request):
     username = await bot_username(bot) if bot is not None else _BOT["username"]
     upi = await upi_link(order)
     query = dict(parse_qsl(urlsplit(upi).query)) if upi else {}
+    try:
+        from lang import get_lang
+        user_lang = await get_lang(order["user_id"])
+    except Exception:
+        user_lang = None
     return _json({
         "order_id": order["order_id"], "title": title, "amount": f"{float(order.get('amount') or 0):.2f}",
         "kind": order.get("kind"), "status": "paid" if order.get("status") == "PAID" else "open",
         "created_at": order.get("created_at"), "expires_at": float(order.get("created_at") or time.time()) + ttl,
-        "now": time.time(), "upi": upi, "payee": query.get("pa", ""), "payee_name": query.get("pn", ""),
+        "now": time.time(), "upi": upi, "payee": query.get("pa", ""), "payee_name": query.get("pn", ""), "lang": user_lang,
         "bot_url": f"https://t.me/{username}" if username else "",
         "supported": order.get("provider") in UPI_PROVIDERS,
     })
