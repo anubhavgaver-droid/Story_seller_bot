@@ -14,7 +14,7 @@ Admin commands to change how the story cards look (post in the channel, card for
   /tplstyle   success 1|2|3          look of the "purchase successful" card (1 celebration, 2 receipt, 3 cover)
   /tplstream  <tpl> on|off           Stream button in the success / owned card
 
-<tpl> = post | card | added | success | owned
+<tpl> = post | card | added | success | owned | episodes
 <field> = story status platform genre episodes id price wallet paid method balance order_id date bought_on ...
 """
 import html as _html
@@ -27,7 +27,8 @@ from config import ADMIN_ID
 from database.db import get_all_stories
 
 TPL_ALIASES = {"channel": "post", "users": "card", "user": "card", "admin": "added", "add": "added",
-               "bought": "success", "buy": "success", "purchase": "success", "own": "owned", "already": "owned"}
+               "bought": "success", "buy": "success", "purchase": "success", "own": "owned", "already": "owned",
+               "new": "episodes", "update": "episodes", "ongoing": "episodes", "episode": "episodes"}
 COMMANDS = ["template", "tplemoji", "tpllabel", "tplshow", "tplheading", "tplfooter", "tplmode", "tplreset", "tplpreview",
             "tplstyle", "tplstream"]
 E = lambda s: _html.escape(str(s), quote=False)
@@ -66,7 +67,7 @@ def _usage():
         "<code>/tplstream success off</code>  (hide the Stream button)\n\n"
         "Templates: <code>post</code> = channel post, <code>card</code> = story card for users, "
         "<code>added</code> = story added (admin), <code>success</code> = purchase successful card, "
-        "<code>owned</code> = already purchased card."
+        "<code>owned</code> = already purchased card, <code>episodes</code> = new episodes notice."
     )
 
 
@@ -80,7 +81,7 @@ async def _describe(tpl):
     ]
     if tpl == "success":
         lines.append(f"<b>Style:</b> {res['style']}  (1 celebration · 2 receipt · 3 cover photo)")
-    if tpl in ("success", "owned"):
+    if tpl in ("success", "owned", "episodes"):
         lines.append(f"<b>Stream button:</b> {'on' if res['stream'] else 'off'}")
     for group in res["groups"]:
         for f in group:
@@ -124,6 +125,9 @@ async def _sample(tpl):  # returns (values, photo, story)
         "order_id": "ord_8f3a21",
         "date": cards.fmt_time(),
         "bought_on": cards.fmt_time(),
+        "new_eps": "11–15",
+        "new_files": "5",
+        "total": "15 Episodes",
     }
     return values, story.get("photo"), story
 
@@ -161,6 +165,14 @@ async def template_commands(client, message):
     if cmd == "tplpreview":
         values, photo, story = await _sample(tpl)
         cards.reset_failures()
+        if tpl == "episodes":
+            values["user"] = cards.mention(message.from_user.id, message.from_user.first_name)
+            values["status"] = "Ongoing"
+            sample_story = dict(story or {})
+            sample_story.setdefault("story_id", "preview")
+            markup = await cards.episodes_markup(sample_story, "https://t.me", "https://t.me", "11-15")
+            await cards.send_event_card(client, message.chat.id, tpl, values, markup=markup)
+            return
         if tpl in ("success", "owned"):
             values["user"] = cards.mention(message.from_user.id, message.from_user.first_name)
             sample_story = dict(story or {})
@@ -189,8 +201,8 @@ async def template_commands(client, message):
         return await message.reply_text(f"✅ Success card style: <b>{style}</b>\nSee it: <code>/tplpreview success</code>")
 
     if cmd == "tplstream":
-        if tpl not in ("success", "owned"):
-            return await message.reply_text("❌ The Stream button is in <code>success</code> and <code>owned</code> only.")
+        if tpl not in ("success", "owned", "episodes"):
+            return await message.reply_text("❌ The Stream button is in <code>success</code>, <code>owned</code> and <code>episodes</code> only.")
         value = (args[1] if len(args) > 1 else "").lower()
         if value not in ("on", "off"):
             return await message.reply_text(f"❌ Example: <code>/tplstream {tpl} off</code>")

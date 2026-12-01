@@ -450,9 +450,14 @@ async def generate_qr_after_terms(client, callback):
             btn_list.append([InlineKeyboardButton(f"🔢 {sc('Submit UTR')}", style=enums.ButtonStyle.PRIMARY, callback_data=f"utr:{gen_order_id}")])
     btn_list.append([InlineKeyboardButton(f"⚡ {sc('Verify payment')}", style=enums.ButtonStyle.SUCCESS, callback_data=f"chk:{gen_order_id}")])
     if checkout_button:                                   # QR-only payments: pay from the phone itself, in any UPI app
+        try:
+            from lang import get_lang
+            _lang = await get_lang(user_id)
+        except Exception:
+            _lang = None
         pay_btn = checkout_button(
             {"order_id": gen_order_id, "user_id": user_id, "provider": provider, "kind": kind, "status": "CREATED"},
-            f"📲 {sc('Pay with any UPI app')}"
+            f"📲 {sc('Pay with any UPI app')}", lang=_lang
         )
         if pay_btn:
             btn_list.append([pay_btn])

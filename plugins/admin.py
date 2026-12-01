@@ -20,6 +20,32 @@ from plugins.post import send_story_to_channel
 from cards import send_text_card, classic_text, Raw
 from plugins.notification import notify_story_buyers
 
+
+def _digits(text):
+    m = re.search(r"\d+", str(text or ""))
+    return int(m.group()) if m else None
+
+
+def episode_update_info(old_story: dict, new_total_text, old_last_id, new_last_id):
+    """
+    What changed when episodes were added to an ongoing story (for the "New update" notice).
+    New episodes are the numbers after the old total: 10 -> 15 gives 11-15. Returns None when nothing new was added.
+    """
+    try:
+        old_last_id, new_last_id = int(old_last_id), int(new_last_id)
+    except (TypeError, ValueError):
+        return None
+    if new_last_id <= old_last_id:
+        return None
+    old_n, new_n = _digits((old_story or {}).get("episodes")), _digits(new_total_text)
+    new_eps = None
+    if old_n and new_n and new_n > old_n:
+        new_eps = f"{old_n + 1}–{new_n}" if new_n - old_n > 1 else str(new_n)
+    return {
+        "first_new": old_last_id + 1, "last_new": new_last_id, "new_files": new_last_id - old_last_id,
+        "new_eps": new_eps, "total": str(new_total_text or "").strip() or None, "status": "Ongoing",
+    }
+
 # State Trackers
 ADD_STATE = {}
 DELETE_STATE = {}
@@ -572,6 +598,9 @@ async def finalize_add_episodes_buttons(client, message, data):
         "status": "Ongoing"
     }
 
+    old_story = await stories_col.find_one({"_id": story_id}) or {}          # what the story looked like BEFORE this update
+    notice = episode_update_info(old_story, update_payload["episodes"], old_story.get("last_msg_id"), new_last_id)
+
     await stories_col.update_one(
         {"_id": story_id},
         {"$set": update_payload}
@@ -591,7 +620,7 @@ async def finalize_add_episodes_buttons(client, message, data):
     await message.reply_text(success_msg)
 
     ep_info_str = f"New Episodes / Ranges Added (Total: {update_payload['episodes']})"
-    asyncio.create_task(notify_story_buyers(client, title, ep_info_str))
+    asyncio.create_task(notify_story_buyers(client, title, ep_info_str, update=notice))
 
     try:
         log_text = (
@@ -623,6 +652,9 @@ async def finalize_add_episodes_single(client, message, data):
         "status": "Ongoing"
     }
 
+    old_story = await stories_col.find_one({"_id": story_id}) or {}          # what the story looked like BEFORE this update
+    notice = episode_update_info(old_story, ep_text, old_last_id, new_last_id)
+
     await stories_col.update_one(
         {"_id": story_id},
         {"$set": update_payload}
@@ -641,7 +673,7 @@ async def finalize_add_episodes_single(client, message, data):
     await message.reply_text(success_msg)
 
     ep_info_str = f"New Episodes Updated (Now up to {ep_text})"
-    asyncio.create_task(notify_story_buyers(client, title, ep_info_str))
+    asyncio.create_task(notify_story_buyers(client, title, ep_info_str, update=notice))
 
     try:
         log_text = (

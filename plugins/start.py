@@ -1154,6 +1154,14 @@ async def start_handler(client, message):
         raw_param = args[1]
         try:
             encoded_title = raw_param[len("get_"):]
+            new_range = None                       # get_<story>__new_<first>_<last>: only the files added by the latest update
+            if "__new_" in encoded_title:
+                encoded_title, _, _rng = encoded_title.partition("__new_")
+                try:
+                    _a, _b = _rng.split("_")
+                    new_range = (int(_a), int(_b))
+                except Exception:
+                    new_range = None
             story_title = encoded_title
         except Exception:
             return await message.reply_text("❌ <b>ɪɴᴠᴀʟɪᴅ ᴏʀ ᴄᴏʀʀᴜᴘᴛᴇᴅ ʟɪɴᴋ!</b>")
@@ -1185,6 +1193,16 @@ async def start_handler(client, message):
 
         if not first_id or not last_id:
             return await message.reply_text("⚠️ <b>ɴᴏ ғɪʟᴇs ᴀssᴏᴄɪᴀᴛᴇᴅ ᴡɪᴛʜ ᴛʜɪs sᴛᴏʀʏ!</b>\nPlease contact support.")
+
+        # "New episodes" button of the update notice: only the files that were added (it must lie inside the story)
+        if new_range:
+            try:
+                nf, nl = int(new_range[0]), int(new_range[1])
+                if int(first_id) <= nf <= nl <= int(last_id):
+                    await send_story_files_start(client, user.id, story, nf, nl, clean_title)
+                    return
+            except Exception:
+                pass                              # a wrong range: the normal menu below is shown
 
         custom_ranges = story.get('custom_ranges', [])
 
